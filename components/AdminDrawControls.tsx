@@ -1,6 +1,7 @@
 'use client'
 
 import { useMemo, useState } from 'react'
+import { triggerNotificationEvent } from '@/lib/notification-events'
 import { createClient } from '@/lib/supabase/client'
 import { generateRandomDrawNumber, getTodayDateInputValue } from '@/lib/admin-draws'
 import { normalizeDrawNumber } from '@/lib/draw-engine'
@@ -151,6 +152,10 @@ export default function AdminDrawControls({
     setDraws((current) =>
       current.map((draw) => (draw.id === drawId ? (updatedDraw as DrawRecord) : draw)),
     )
+    await triggerNotificationEvent({
+      type: 'draw_published',
+      drawId,
+    })
     setMessage(
       `Draw published with winning number ${normalizeDrawNumber(winningNumber)} across ${ticketCount ?? 0} tickets.`,
     )

@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
+import { triggerNotificationEvent } from '@/lib/notification-events'
 import { createClient } from '@/lib/supabase/client'
 import { describeTicketResult, summarizePrizeTiers, type TicketLike } from '@/lib/draw-engine'
 import {
@@ -182,6 +183,10 @@ export default function VerificationPage() {
     }
 
     setClaims((currentClaims) => [insertedClaim as WinnerClaimRecord, ...currentClaims])
+    await triggerNotificationEvent({
+      type: 'claim_submitted',
+      claimId: (insertedClaim as WinnerClaimRecord).id,
+    })
     setNotes('')
     setProofFile(null)
     setSelectedTicketId('')

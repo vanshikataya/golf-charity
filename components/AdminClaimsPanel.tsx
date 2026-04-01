@@ -1,6 +1,7 @@
 'use client'
 
 import { useState } from 'react'
+import { triggerNotificationEvent } from '@/lib/notification-events'
 import { createClient } from '@/lib/supabase/client'
 import {
   formatVerificationStatus,
@@ -67,6 +68,11 @@ export default function AdminClaimsPanel({
           : claim,
       ),
     )
+    await triggerNotificationEvent({
+      type: 'claim_reviewed',
+      claimId,
+      status,
+    })
     setMessage(`Claim ${status}.`)
     setBusyClaimId(null)
   }
@@ -107,6 +113,10 @@ export default function AdminClaimsPanel({
           : claim,
       ),
     )
+    await triggerNotificationEvent({
+      type: 'payout_marked_paid',
+      claimId,
+    })
     setMessage('Payout marked as paid.')
     setBusyClaimId(null)
   }

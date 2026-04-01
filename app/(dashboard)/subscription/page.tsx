@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { triggerNotificationEvent } from '@/lib/notification-events'
 import { createClient } from '@/lib/supabase/client'
 import {
   getSubscriptionPlan,
@@ -113,6 +114,12 @@ export default function SubscriptionPage() {
     setState({
       active: Boolean(planId),
       currentPlan: planId,
+      renewsAt: renewalDate?.toISOString() ?? null,
+    })
+    await triggerNotificationEvent({
+      type: 'membership_updated',
+      userId: user.id,
+      planId,
       renewsAt: renewalDate?.toISOString() ?? null,
     })
     setMessage(
