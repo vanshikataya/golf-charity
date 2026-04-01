@@ -2,7 +2,9 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import AdminClaimsPanel from '@/components/AdminClaimsPanel'
 import AdminDrawControls from '@/components/AdminDrawControls'
+import AdminManagementPanel from '@/components/AdminManagementPanel'
 import { formatCharityContribution } from '@/lib/charity-contribution'
+import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient } from '@/lib/supabase/server'
 import { normalizeDrawNumber } from '@/lib/draw-engine'
 import { type WinnerClaimRecord } from '@/lib/winner-verification'
@@ -27,22 +29,30 @@ export default async function AdminPage() {
     redirect('/dashboard')
   }
 
+  const admin = createAdminClient()
+
   const [
     { count: memberCount },
     { count: scoreCount },
     { data: members },
+    { data: recentScores },
     { data: draws },
     { data: charities },
   ] = await Promise.all([
-    supabase.from('profiles').select('*', { count: 'exact', head: true }),
-    supabase.from('scores').select('*', { count: 'exact', head: true }),
-    supabase
+    admin.from('profiles').select('*', { count: 'exact', head: true }),
+    admin.from('scores').select('*', { count: 'exact', head: true }),
+    admin
       .from('profiles')
       .select('id, full_name, role, subscription_active, charity_id, charity_contribution_percent, created_at')
       .order('created_at', { ascending: false })
       .limit(20),
-    supabase.from('draws').select('*').order('draw_date', { ascending: false }).limit(10),
-    supabase.from('charities').select('*'),
+    admin
+      .from('scores')
+      .select('id, user_id, score, course, played_at, created_at')
+      .order('created_at', { ascending: false })
+      .limit(20),
+    admin.from('draws').select('*').order('draw_date', { ascending: false }).limit(10),
+    admin.from('charities').select('*'),
   ])
 
   const claimsResponse = await supabase
@@ -171,6 +181,12 @@ export default async function AdminPage() {
         <div style={{ marginBottom: '1.5rem' }}>
           <AdminClaimsPanel initialClaims={claims} claimsTableReady={claimsTableReady} />
         </div>
+
+        <AdminManagementPanel
+          initialMembers={members ?? []}
+          initialScores={recentScores ?? []}
+          initialCharities={charities ?? []}
+        />
 
         <div className="card" style={{ overflow: 'hidden', marginBottom: '1.5rem' }}>
           <div

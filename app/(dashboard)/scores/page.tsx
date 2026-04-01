@@ -1,92 +1,152 @@
 'use client'
+
 import { useEffect, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
 
 type Score = {
   id: string
   score: number
-  course: string
+  course: string | null
   played_at: string
   created_at: string
 }
 
+const INITIAL_FORM = {
+  score: '',
+  course: '',
+  played_at: new Date().toISOString().split('T')[0],
+}
+
 export default function ScoresPage() {
   const [scores, setScores] = useState<Score[]>([])
-  const [form, setForm] = useState({
-    score: '',
-    course: '',
-    played_at: new Date().toISOString().split('T')[0],
-  })
-  const [loading, setLoading] = useState(false)
-  const [msg, setMsg] = useState('')
-  const [msgType, setMsgType] = useState<'success' | 'warning'>('success')
-  const supabase = createClient()
+  const [form, setForm] = useState(INITIAL_FORM)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const [messageType, setMessageType] = useState<'success' | 'warning' | 'error'>('success')
 
-  async function loadScores() {
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) return
-    const { data } = await supabase
-      .from('scores')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('created_at', { ascending: false })
-    setScores(data || [])
+  useEffect(() => {
+    async function loadScores() {
+      const supabase = createClient()
+      const {
+        data: { user },
+      } = await supabase.auth.getUser()
+
+      if (!user) {
+        setLoading(false)
+        return
+      }
+
+      const { data } = await supabase
+        .from('scores')
+        .select('id, score, course, played_at, created_at')
+        .eq('user_id', user.id)
+        .order('played_at', { ascending: false })
+
+      setScores((data ?? []) as Score[])
+      setLoading(false)
+    }
+
+    loadScores()
+  }, [])
+
+  function showMessage(type: 'success' | 'warning' | 'error', value: string) {
+    setMessageType(type)
+    setMessage(value)
   }
 
-  useEffect(() => { loadScores() }, [])
+  async function addScore(event: React.FormEvent) {
+    event.preventDefault()
+    setSaving(true)
+    setMessage(null)
 
-  async function addScore(e: React.FormEvent) {
-    e.preventDefault()
-    setLoading(true)
-    setMsg('')
-    const { data: { user } } = await supabase.auth.getUser()
-    if (!user) return
+    const supabase = createClient()
+    const {
+      data: { user },
+    } = await supabase.auth.getUser()
 
-    const scoreVal = parseInt(form.score)
-    if (scoreVal < 1 || scoreVal > 45) {
-      setMsg('Score must be between 1 and 45 (Stableford format)')
-      setMsgType('warning')
-      setLoading(false)
+    if (!user) {
+      showMessage('error', 'Please sign in again before saving a score.')
+      setSaving(false)
       return
     }
 
-    if (scores.length >= 5) {
-      const oldest = [...scores].sort(
-        (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-      )[0]
-      await supabase.from('scores').delete().eq('id', oldest.id)
-      setMsg('Oldest score was replaced automatically.')
-      setMsgType('warning')
-    } else {
-      setMsg('Score added successfully!')
-      setMsgType('success')
+    const scoreValue = Number.parseInt(form.score, 10)
+    if (Number.isNaN(scoreValue) || scoreValue < 1 || scoreValue > 45) {
+      showMessage('warning', 'Stableford scores must be between 1 and 45.')
+      setSaving(false)
+      return
     }
 
-    await supabase.from('scores').insert({
-      user_id: user.id,
-      score: scoreVal,
-      course: form.course || null,
-      played_at: form.played_at,
-    })
+    let nextScores = [...scores]
 
-    setForm(p => ({ ...p, score: '', course: '' }))
-    await loadScores()
-    setLoading(false)
-    setTimeout(() => setMsg(''), 3000)
+    if (scores.length >= 5) {
+      const oldestScore = [...scores].sort(
+        (left, right) =>
+          new Date(left.created_at).getTime() - new Date(right.created_at).getTime(),
+      )[0]
+
+      const { error: deleteError } = await supabase.from('scores').delete().eq('id', oldestScore.id)
+      if (deleteError) {
+        showMessage('error', deleteError.message)
+        setSaving(false)
+        return
+      }
+
+      nextScores = scores.filter((score) => score.id !== oldestScore.id)
+      showMessage('warning', 'Oldest score removed automatically to keep your latest 5 rounds.')
+    }
+
+    const { data: insertedScore, error: insertError } = await supabase
+      .from('scores')
+      .insert({
+        user_id: user.id,
+        score: scoreValue,
+        course: form.course || null,
+        played_at: form.played_at,
+      })
+      .select('id, score, course, played_at, created_at')
+      .single()
+
+    if (insertError || !insertedScore) {
+      showMessage('error', insertError?.message ?? 'Unable to save score.')
+      setSaving(false)
+      return
+    }
+
+    const updatedScores = [insertedScore as Score, ...nextScores].sort(
+      (left, right) =>
+        new Date(right.played_at).getTime() - new Date(left.played_at).getTime(),
+    )
+
+    setScores(updatedScores)
+    setForm((current) => ({ ...current, score: '', course: '' }))
+    if (scores.length < 5) {
+      showMessage('success', 'Score added successfully.')
+    }
+    setSaving(false)
+    window.setTimeout(() => setMessage(null), 3000)
   }
 
   async function deleteScore(id: string) {
-    await supabase.from('scores').delete().eq('id', id)
-    setScores(s => s.filter(x => x.id !== id))
+    const supabase = createClient()
+    const { error } = await supabase.from('scores').delete().eq('id', id)
+
+    if (error) {
+      showMessage('error', error.message)
+      return
+    }
+
+    setScores((current) => current.filter((score) => score.id !== id))
+    showMessage('success', 'Score deleted.')
+    window.setTimeout(() => setMessage(null), 3000)
   }
 
-  const avgScore = scores.length
-    ? (scores.reduce((a, s) => a + s.score, 0) / scores.length).toFixed(1)
+  const averageScore = scores.length
+    ? (scores.reduce((total, score) => total + score.score, 0) / scores.length).toFixed(1)
     : null
 
-  const bestScore = scores.length
-    ? Math.max(...scores.map(s => s.score))
-    : null
+  const bestScore = scores.length ? Math.max(...scores.map((score) => score.score)) : null
 
   function getScoreColor(score: number) {
     if (score >= 36) return '#4ade80'
@@ -98,243 +158,243 @@ export default function ScoresPage() {
     if (score >= 36) return 'Excellent'
     if (score >= 28) return 'Good'
     if (score >= 20) return 'Average'
-    return 'Below Par'
+    return 'Below target'
+  }
+
+  if (loading) {
+    return (
+      <div style={{ textAlign: 'center', padding: '4rem', color: '#6b7280' }}>
+        Loading scores...
+      </div>
+    )
   }
 
   return (
     <div>
       <div style={{ marginBottom: '2rem' }}>
-        <h1 className="font-display" style={{
-          fontSize: '2.5rem', fontWeight: '900', color: 'white'
-        }}>
-          Golf Scores ???
+        <h1 className="font-display" style={{ fontSize: '2.5rem', fontWeight: '900', color: 'white' }}>
+          Golf Scores
         </h1>
         <p style={{ color: '#6b7280', marginTop: '0.25rem' }}>
-          Stableford format � Range: 1�45 � Last 5 rounds tracked
+          Enter your last 5 Stableford rounds. Each score must be between 1 and 45 and include the round date.
         </p>
       </div>
 
-      {/* Stableford info banner */}
-      <div style={{
-        backgroundColor: 'rgba(99,102,241,0.08)',
-        border: '1px solid rgba(99,102,241,0.2)',
-        borderRadius: '1rem',
-        padding: '1rem 1.25rem',
-        marginBottom: '1.5rem',
-        fontSize: '0.825rem',
-        color: '#a5b4fc',
-        display: 'flex',
-        gap: '0.75rem',
-        alignItems: 'flex-start',
-      }}>
-        <span style={{ fontSize: '1.1rem' }}>??</span>
-        <div>
-          <strong>Stableford Scoring:</strong> Points awarded per hole based on your handicap.
-          Par = 2 points. Birdie = 3 pts. Eagle = 4 pts. Bogey = 1 pt. Double bogey or worse = 0 pts.
-          A typical good round scores 28�36+ points.
-        </div>
+      <div
+        style={{
+          backgroundColor: 'rgba(99,102,241,0.08)',
+          border: '1px solid rgba(99,102,241,0.2)',
+          borderRadius: '1rem',
+          padding: '1rem 1.25rem',
+          marginBottom: '1.5rem',
+          fontSize: '0.84rem',
+          color: '#c7d2fe',
+          lineHeight: '1.6',
+        }}
+      >
+        Stableford reminder: the app only keeps your latest 5 rounds. A new score automatically replaces the oldest
+        saved round once you hit the limit.
       </div>
 
-      {/* Mini stats */}
-      <div style={{
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-        gap: '1rem',
-        marginBottom: '2rem',
-      }}>
+      <div
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+          gap: '1rem',
+          marginBottom: '2rem',
+        }}
+      >
         {[
           { label: 'Rounds Tracked', value: `${scores.length} / 5` },
-          { label: 'Average Score', value: avgScore ?? '�' },
-          { label: 'Best Score', value: bestScore ?? '�' },
-        ].map(s => (
-          <div key={s.label} className="card" style={{
-            padding: '1.25rem', textAlign: 'center'
-          }}>
-            <div className="font-display" style={{
-              fontSize: '1.75rem', fontWeight: '700', color: '#4ade80'
-            }}>
-              {s.value}
+          { label: 'Average Score', value: averageScore ?? '-' },
+          { label: 'Best Score', value: bestScore ?? '-' },
+        ].map((stat) => (
+          <div key={stat.label} className="card" style={{ padding: '1.25rem', textAlign: 'center' }}>
+            <div className="font-display" style={{ fontSize: '1.75rem', fontWeight: '700', color: '#4ade80' }}>
+              {stat.value}
             </div>
-            <div style={{
-              fontSize: '0.75rem', color: '#6b7280', marginTop: '0.25rem'
-            }}>
-              {s.label}
-            </div>
+            <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.25rem' }}>{stat.label}</div>
           </div>
         ))}
       </div>
 
-      {/* Add Score Form */}
       <div className="card" style={{ padding: '1.5rem', marginBottom: '1.5rem' }}>
-        <h2 style={{ fontWeight: '600', fontSize: '1.1rem', marginBottom: '1rem' }}>
-          Add a Round
-        </h2>
+        <h2 style={{ fontWeight: '600', fontSize: '1.1rem', marginBottom: '1rem' }}>Add a Round</h2>
         <form onSubmit={addScore}>
-          <div style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
-            gap: '0.75rem',
-            marginBottom: '1rem',
-          }}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))',
+              gap: '0.75rem',
+              marginBottom: '1rem',
+            }}
+          >
             <div>
-              <label style={{
-                display: 'block', fontSize: '0.8rem',
-                color: '#9ca3af', marginBottom: '0.35rem'
-              }}>
-                Stableford Score * (1�45)
+              <label style={{ display: 'block', fontSize: '0.8rem', color: '#9ca3af', marginBottom: '0.35rem' }}>
+                Stableford score
               </label>
               <input
                 type="number"
-                placeholder="e.g. 32"
-                value={form.score}
                 min={1}
                 max={45}
-                onChange={e => setForm(p => ({ ...p, score: e.target.value }))}
+                placeholder="e.g. 32"
+                value={form.score}
+                onChange={(event) => setForm((current) => ({ ...current, score: event.target.value }))}
                 required
               />
             </div>
             <div>
-              <label style={{
-                display: 'block', fontSize: '0.8rem',
-                color: '#9ca3af', marginBottom: '0.35rem'
-              }}>
-                Course Name
+              <label style={{ display: 'block', fontSize: '0.8rem', color: '#9ca3af', marginBottom: '0.35rem' }}>
+                Course name
               </label>
               <input
                 type="text"
                 placeholder="e.g. St Andrews"
                 value={form.course}
-                onChange={e => setForm(p => ({ ...p, course: e.target.value }))}
+                onChange={(event) => setForm((current) => ({ ...current, course: event.target.value }))}
               />
             </div>
             <div>
-              <label style={{
-                display: 'block', fontSize: '0.8rem',
-                color: '#9ca3af', marginBottom: '0.35rem'
-              }}>
-                Date Played *
+              <label style={{ display: 'block', fontSize: '0.8rem', color: '#9ca3af', marginBottom: '0.35rem' }}>
+                Date played
               </label>
               <input
                 type="date"
                 value={form.played_at}
-                onChange={e => setForm(p => ({ ...p, played_at: e.target.value }))}
+                onChange={(event) => setForm((current) => ({ ...current, played_at: event.target.value }))}
                 required
               />
             </div>
           </div>
 
-          {scores.length >= 5 && (
-            <div style={{
-              backgroundColor: 'rgba(245,158,11,0.1)',
-              border: '1px solid rgba(245,158,11,0.3)',
-              borderRadius: '0.75rem',
-              padding: '0.75rem 1rem',
-              color: '#fbbf24',
-              fontSize: '0.8rem',
-              marginBottom: '1rem',
-            }}>
-              ?? You have 5 scores stored. Adding a new one will remove your oldest.
+          {scores.length >= 5 ? (
+            <div
+              style={{
+                backgroundColor: 'rgba(245,158,11,0.1)',
+                border: '1px solid rgba(245,158,11,0.3)',
+                borderRadius: '0.75rem',
+                padding: '0.75rem 1rem',
+                color: '#fbbf24',
+                fontSize: '0.8rem',
+                marginBottom: '1rem',
+              }}
+            >
+              Adding a new score will remove the oldest of your saved 5 rounds.
             </div>
-          )}
+          ) : null}
 
-          <button type="submit" className="btn-primary" disabled={loading}>
-            {loading ? 'Saving...' : '+ Add Score'}
+          <button type="submit" className="btn-primary" disabled={saving}>
+            {saving ? 'Saving...' : 'Add Score'}
           </button>
         </form>
 
-        {msg && (
-          <div style={{
-            marginTop: '1rem',
-            backgroundColor: msgType === 'success'
-              ? 'rgba(34,197,94,0.1)' : 'rgba(245,158,11,0.1)',
-            border: `1px solid ${msgType === 'success'
-              ? 'rgba(34,197,94,0.3)' : 'rgba(245,158,11,0.3)'}`,
-            borderRadius: '0.75rem',
-            padding: '0.75rem 1rem',
-            color: msgType === 'success' ? '#4ade80' : '#fbbf24',
-            fontSize: '0.875rem',
-          }}>
-            {msgType === 'success' ? '?' : '??'} {msg}
+        {message ? (
+          <div
+            style={{
+              marginTop: '1rem',
+              backgroundColor:
+                messageType === 'success'
+                  ? 'rgba(34,197,94,0.1)'
+                  : messageType === 'warning'
+                    ? 'rgba(245,158,11,0.1)'
+                    : 'rgba(239,68,68,0.1)',
+              border: `1px solid ${
+                messageType === 'success'
+                  ? 'rgba(34,197,94,0.3)'
+                  : messageType === 'warning'
+                    ? 'rgba(245,158,11,0.3)'
+                    : 'rgba(239,68,68,0.3)'
+              }`,
+              borderRadius: '0.75rem',
+              padding: '0.75rem 1rem',
+              color:
+                messageType === 'success'
+                  ? '#4ade80'
+                  : messageType === 'warning'
+                    ? '#fbbf24'
+                    : '#fca5a5',
+              fontSize: '0.875rem',
+            }}
+          >
+            {message}
           </div>
-        )}
+        ) : null}
       </div>
 
-      {/* Score List */}
       <div className="card" style={{ overflow: 'hidden' }}>
-        <div style={{
-          padding: '1rem 1.5rem',
-          borderBottom: '1px solid #1e2d21',
-          fontWeight: '600',
-        }}>
+        <div style={{ padding: '1rem 1.5rem', borderBottom: '1px solid #1e2d21', fontWeight: '600' }}>
           Your Last 5 Rounds
         </div>
 
         {!scores.length ? (
-          <div style={{
-            padding: '3rem', textAlign: 'center', color: '#6b7280'
-          }}>
-            <div style={{ fontSize: '2rem', marginBottom: '0.5rem' }}>???</div>
-            No scores yet. Add your first round above.
+          <div style={{ padding: '3rem', textAlign: 'center', color: '#6b7280' }}>
+            No scores yet. Add your first Stableford round above.
           </div>
         ) : (
-          scores.map((s, i) => (
-            <div key={s.id} style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '1rem 1.5rem',
-              borderBottom: i < scores.length - 1 ? '1px solid #1e2d21' : 'none',
-            }}>
+          scores.map((score, index) => (
+            <div
+              key={score.id}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '1rem 1.5rem',
+                borderBottom: index < scores.length - 1 ? '1px solid #1e2d21' : 'none',
+                gap: '1rem',
+                flexWrap: 'wrap',
+              }}
+            >
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-                <div style={{
-                  width: '28px', height: '28px', borderRadius: '50%',
-                  backgroundColor: 'rgba(255,255,255,0.05)',
-                  display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  fontSize: '0.75rem', color: '#6b7280', fontWeight: '600',
-                }}>
-                  {i + 1}
+                <div
+                  style={{
+                    width: '28px',
+                    height: '28px',
+                    borderRadius: '50%',
+                    backgroundColor: 'rgba(255,255,255,0.05)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    fontSize: '0.75rem',
+                    color: '#6b7280',
+                    fontWeight: '600',
+                  }}
+                >
+                  {index + 1}
                 </div>
                 <div>
-                  <div style={{ fontWeight: '500', color: 'white' }}>
-                    {s.course || 'Unknown Course'}
-                  </div>
-                  <div style={{
-                    fontSize: '0.75rem', color: '#6b7280', marginTop: '0.1rem'
-                  }}>
-                    {s.played_at}
+                  <div style={{ fontWeight: '500', color: 'white' }}>{score.course || 'Unknown course'}</div>
+                  <div style={{ fontSize: '0.75rem', color: '#6b7280', marginTop: '0.1rem' }}>
+                    {score.played_at}
                   </div>
                 </div>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+              <div className="responsive-actions" style={{ gap: '0.75rem' }}>
                 <div style={{ textAlign: 'right' }}>
-                  <div className="font-display" style={{
-                    fontSize: '2rem', fontWeight: '700',
-                    color: getScoreColor(s.score),
-                    lineHeight: 1,
-                  }}>
-                    {s.score}
+                  <div
+                    className="font-display"
+                    style={{
+                      fontSize: '2rem',
+                      fontWeight: '700',
+                      color: getScoreColor(score.score),
+                      lineHeight: 1,
+                    }}
+                  >
+                    {score.score}
                   </div>
-                  <div style={{
-                    fontSize: '0.65rem',
-                    color: getScoreColor(s.score),
-                    opacity: 0.8,
-                    marginTop: '0.15rem',
-                  }}>
-                    {getScoreLabel(s.score)}
+                  <div
+                    style={{
+                      fontSize: '0.65rem',
+                      color: getScoreColor(score.score),
+                      opacity: 0.8,
+                      marginTop: '0.15rem',
+                    }}
+                  >
+                    {getScoreLabel(score.score)}
                   </div>
                 </div>
-                <button
-                  onClick={() => deleteScore(s.id)}
-                  style={{
-                    background: 'none', border: 'none',
-                    cursor: 'pointer', color: '#4b5563',
-                    fontSize: '1rem', padding: '0.25rem',
-                  }}
-                  onMouseOver={e => (e.currentTarget.style.color = '#f87171')}
-                  onMouseOut={e => (e.currentTarget.style.color = '#4b5563')}
-                >
-                  ?
+                <button type="button" className="btn-ghost" onClick={() => deleteScore(score.id)}>
+                  Delete
                 </button>
               </div>
             </div>
@@ -342,11 +402,8 @@ export default function ScoresPage() {
         )}
       </div>
 
-      <p style={{
-        textAlign: 'center', color: '#4b5563',
-        fontSize: '0.75rem', marginTop: '1rem'
-      }}>
-        {scores.length}/5 scores � ?? Excellent (36+) � ?? Good (28�35) � ?? Below (under 28)
+      <p style={{ textAlign: 'center', color: '#4b5563', fontSize: '0.75rem', marginTop: '1rem' }}>
+        Scores are shown in reverse chronological order, with the newest round first.
       </p>
     </div>
   )
