@@ -11,7 +11,7 @@ export default function DashboardLayout({
       <main style={{
         maxWidth: '900px',
         margin: '0 auto',
-        padding: '2rem 1rem',
+        padding: '1.5rem 1rem 2rem',
       }}>
         {children}
       </main>
